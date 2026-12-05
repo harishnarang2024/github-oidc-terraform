@@ -1,0 +1,612 @@
+terraform {
+  required_version = ">= 1.5.0"
+
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 6.0"
+    }
+  }
+}
+
+provider "aws" {
+  region  = "ap-south-1"
+  profile = "maa"
+}
+
+# --------------------------------------------------
+# DATA SOURCES
+# --------------------------------------------------
+
+data "aws_availability_zones" "available" {
+  state = "available"
+}
+
+data "aws_caller_identity" "current" {}
+
+data "aws_ami" "amazon_linux" {
+  most_recent = true
+  owners      = ["amazon"]
+
+  filter {
+    name   = "name"
+    values = ["al2023-ami-2023.*-x86_64"]
+  }
+
+  filter {
+    name   = "architecture"
+    values = ["x86_64"]
+  }
+}
+
+locals {
+  az = data.aws_availability_zones.available.names[0]
+}
+
+# ==================================================
+# PROVIDER VPC
+# ==================================================
+
+resource "aws_vpc" "provider" {
+  cidr_block           = "10.10.0.0/16"
+  enable_dns_support   = true
+  enable_dns_hostnames = true
+
+  tags = {
+    Name = "provider-vpc"
+  }
+}
+
+# Provider public subnet - NAT Gateway
+
+resource "aws_subnet" "provider_public" {
+  vpc_id                  = aws_vpc.provider.id
+  cidr_block              = "10.10.1.0/24"
+  availability_zone       = local.az
+  map_public_ip_on_launch = true
+
+  tags = {
+    Name = "provider-public-subnet"
+  }
+}
+
+# Provider private subnet - NLB and EC2
+
+resource "aws_subnet" "provider_private" {
+  vpc_id            = aws_vpc.provider.id
+  cidr_block        = "10.10.2.0/24"
+  availability_zone = local.az
+
+  tags = {
+    Name = "provider-private-subnet"
+  }
+}
+
+# Provider Internet Gateway
+
+resource "aws_internet_gateway" "provider_igw" {
+  vpc_id = aws_vpc.provider.id
+
+  tags = {
+    Name = "provider-igw"
+  }
+}
+
+# Provider public route table
+
+resource "aws_route_table" "provider_public_rt" {
+  vpc_id = aws_vpc.provider.id
+
+  route {
+    cidr_block = "0.0.0.0/0"
+    gateway_id = aws_internet_gateway.provider_igw.id
+  }
+
+  tags = {
+    Name = "provider-public-rt"
+  }
+}
+
+resource "aws_route_table_association" "provider_public_assoc" {
+  subnet_id      = aws_subnet.provider_public.id
+  route_table_id = aws_route_table.provider_public_rt.id
+}
+
+# Provider NAT Gateway
+
+resource "aws_eip" "provider_nat_eip" {
+  domain = "vpc"
+
+  tags = {
+    Name = "provider-nat-eip"
+  }
+}
+
+resource "aws_nat_gateway" "provider_nat" {
+  allocation_id = aws_eip.provider_nat_eip.id
+  subnet_id     = aws_subnet.provider_public.id
+
+  depends_on = [
+    aws_internet_gateway.provider_igw
+  ]
+
+  tags = {
+    Name = "provider-nat"
+  }
+}
+
+# Provider private route table
+
+resource "aws_route_table" "provider_private_rt" {
+  vpc_id = aws_vpc.provider.id
+
+  route {
+    cidr_block     = "0.0.0.0/0"
+    nat_gateway_id = aws_nat_gateway.provider_nat.id
+  }
+
+  tags = {
+    Name = "provider-private-rt"
+  }
+}
+
+resource "aws_route_table_association" "provider_private_assoc" {
+  subnet_id      = aws_subnet.provider_private.id
+  route_table_id = aws_route_table.provider_private_rt.id
+}
+
+# ==================================================
+# PROVIDER SECURITY GROUPS
+# ==================================================
+
+# NLB security group
+
+resource "aws_security_group" "provider_nlb_sg" {
+  name        = "provider-nlb-sg"
+  description = "Allow PrivateLink consumer traffic"
+  vpc_id      = aws_vpc.provider.id
+
+  ingress {
+    description = "HTTP from Consumer VPC endpoint ENIs"
+    from_port   = 80
+    to_port     = 80
+    protocol    = "tcp"
+    cidr_blocks = ["10.20.0.0/16"]
+  }
+
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  tags = {
+    Name = "provider-nlb-sg"
+  }
+}
+
+# Provider EC2 security group
+
+resource "aws_security_group" "provider_ec2_sg" {
+  name        = "provider-ec2-sg"
+  description = "Allow Apache traffic from NLB"
+  vpc_id      = aws_vpc.provider.id
+
+  ingress {
+    description     = "Apache from NLB"
+    from_port       = 80
+    to_port         = 80
+    protocol        = "tcp"
+    security_groups = [aws_security_group.provider_nlb_sg.id]
+  }
+
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  tags = {
+    Name = "provider-ec2-sg"
+  }
+}
+
+# ==================================================
+# PROVIDER EC2 INSTANCE
+# ==================================================
+
+# IAM role for SSM access
+
+resource "aws_iam_role" "provider_ec2_role" {
+  name = "provider-private-ec2-role"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect = "Allow"
+      Principal = {
+        Service = "ec2.amazonaws.com"
+      }
+      Action = "sts:AssumeRole"
+    }]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "provider_ssm" {
+  role       = aws_iam_role.provider_ec2_role.name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+}
+
+resource "aws_iam_instance_profile" "provider_profile" {
+  name = "provider-private-ec2-profile"
+  role = aws_iam_role.provider_ec2_role.name
+}
+
+resource "aws_instance" "provider_ec2" {
+  ami                    = data.aws_ami.amazon_linux.id
+  instance_type          = "t2.micro"
+  subnet_id              = aws_subnet.provider_private.id
+  vpc_security_group_ids = [aws_security_group.provider_ec2_sg.id]
+  iam_instance_profile   = aws_iam_instance_profile.provider_profile.name
+
+  associate_public_ip_address = false
+
+  user_data = <<-EOF
+    #!/bin/bash
+    dnf install -y httpd
+    systemctl enable httpd
+    systemctl start httpd
+
+    echo "<h1>Hello from Provider VPC - Apache2</h1>" > /var/www/html/index.html
+  EOF
+
+  root_block_device {
+    volume_size           = 8
+    volume_type           = "gp3"
+    encrypted             = true
+    delete_on_termination = true
+  }
+
+  metadata_options {
+    http_endpoint = "enabled"
+    http_tokens   = "required"
+  }
+
+  tags = {
+    Name = "provider-private-apache"
+  }
+
+  depends_on = [
+    aws_route_table_association.provider_private_assoc
+  ]
+}
+
+# ==================================================
+# PROVIDER INTERNAL NETWORK LOAD BALANCER
+# ==================================================
+
+resource "aws_lb" "provider_nlb" {
+  name               = "provider-internal-nlb"
+  internal           = true
+  load_balancer_type = "network"
+
+  subnets         = [aws_subnet.provider_private.id]
+  security_groups = [aws_security_group.provider_nlb_sg.id]
+
+  enable_cross_zone_load_balancing = true
+
+  tags = {
+    Name = "provider-internal-nlb"
+  }
+}
+
+# NLB Target Group
+
+resource "aws_lb_target_group" "provider_tg" {
+  name        = "provider-apache-tg"
+  port        = 80
+  protocol    = "TCP"
+  target_type = "instance"
+  vpc_id      = aws_vpc.provider.id
+
+  health_check {
+    protocol            = "HTTP"
+    path                = "/"
+    port                = "traffic-port"
+    matcher             = "200"
+    interval            = 30
+    healthy_threshold   = 3
+    unhealthy_threshold = 3
+  }
+
+  tags = {
+    Name = "provider-apache-tg"
+  }
+}
+
+# Register Provider EC2 with NLB
+
+resource "aws_lb_target_group_attachment" "provider_attachment" {
+  target_group_arn = aws_lb_target_group.provider_tg.arn
+  target_id        = aws_instance.provider_ec2.id
+  port             = 80
+}
+
+# NLB Listener
+
+resource "aws_lb_listener" "provider_listener" {
+  load_balancer_arn = aws_lb.provider_nlb.arn
+  port              = 80
+  protocol          = "TCP"
+
+  default_action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.provider_tg.arn
+  }
+}
+
+# ==================================================
+# PROVIDER VPC ENDPOINT SERVICE
+# ==================================================
+
+resource "aws_vpc_endpoint_service" "provider_service" {
+  acceptance_required        = false
+  network_load_balancer_arns = [aws_lb.provider_nlb.arn]
+
+  allowed_principals = [
+    "arn:aws:iam::${data.aws_caller_identity.current.account_id}:root"
+  ]
+
+  tags = {
+    Name = "provider-privatelink-service"
+  }
+}
+
+# ==================================================
+# CONSUMER VPC
+# ==================================================
+
+resource "aws_vpc" "consumer" {
+  cidr_block           = "10.20.0.0/16"
+  enable_dns_support   = true
+  enable_dns_hostnames = true
+
+  tags = {
+    Name = "consumer-vpc"
+  }
+}
+
+# Consumer private subnet
+
+resource "aws_subnet" "consumer_private" {
+  vpc_id            = aws_vpc.consumer.id
+  cidr_block        = "10.20.1.0/24"
+  availability_zone = local.az
+
+  tags = {
+    Name = "consumer-private-subnet"
+  }
+}
+
+# Consumer private route table
+
+resource "aws_route_table" "consumer_private_rt" {
+  vpc_id = aws_vpc.consumer.id
+
+  tags = {
+    Name = "consumer-private-rt"
+  }
+}
+
+resource "aws_route_table_association" "consumer_private_assoc" {
+  subnet_id      = aws_subnet.consumer_private.id
+  route_table_id = aws_route_table.consumer_private_rt.id
+}
+
+# ==================================================
+# CONSUMER EC2 SECURITY GROUP
+# ==================================================
+
+resource "aws_security_group" "consumer_ec2_sg" {
+  name        = "consumer-ec2-sg"
+  description = "Consumer private EC2 security group"
+  vpc_id      = aws_vpc.consumer.id
+
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  tags = {
+    Name = "consumer-ec2-sg"
+  }
+}
+
+# ==================================================
+# CONSUMER INTERFACE ENDPOINT SECURITY GROUP
+# ==================================================
+
+resource "aws_security_group" "consumer_endpoint_sg" {
+  name        = "consumer-endpoint-sg"
+  description = "Allow HTTP from Consumer EC2 to PrivateLink"
+  vpc_id      = aws_vpc.consumer.id
+
+  ingress {
+    description     = "HTTP from Consumer EC2"
+    from_port       = 80
+    to_port         = 80
+    protocol        = "tcp"
+    security_groups = [aws_security_group.consumer_ec2_sg.id]
+  }
+
+  ingress {
+    description     = "HTTPS for SSM interface endpoints"
+    from_port       = 443
+    to_port         = 443
+    protocol        = "tcp"
+    security_groups = [aws_security_group.consumer_ec2_sg.id]
+  }
+
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  tags = {
+    Name = "consumer-endpoint-sg"
+  }
+}
+
+# ==================================================
+# CONSUMER EC2 INSTANCE
+# ==================================================
+
+resource "aws_iam_role" "consumer_ec2_role" {
+  name = "consumer-private-ec2-role"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect = "Allow"
+      Principal = {
+        Service = "ec2.amazonaws.com"
+      }
+      Action = "sts:AssumeRole"
+    }]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "consumer_ssm" {
+  role       = aws_iam_role.consumer_ec2_role.name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+}
+
+resource "aws_iam_instance_profile" "consumer_profile" {
+  name = "consumer-private-ec2-profile"
+  role = aws_iam_role.consumer_ec2_role.name
+}
+
+resource "aws_instance" "consumer_ec2" {
+  ami                    = data.aws_ami.amazon_linux.id
+  instance_type          = "t2.micro"
+  subnet_id              = aws_subnet.consumer_private.id
+  vpc_security_group_ids = [aws_security_group.consumer_ec2_sg.id]
+  iam_instance_profile   = aws_iam_instance_profile.consumer_profile.name
+
+  associate_public_ip_address = false
+
+  root_block_device {
+    volume_size           = 8
+    volume_type           = "gp3"
+    encrypted             = true
+    delete_on_termination = true
+  }
+
+  metadata_options {
+    http_endpoint = "enabled"
+    http_tokens   = "required"
+  }
+
+  tags = {
+    Name = "consumer-private-client"
+  }
+
+  depends_on = [
+    aws_route_table_association.consumer_private_assoc
+  ]
+}
+
+# ==================================================
+# CONSUMER SSM INTERFACE ENDPOINTS
+# Allows Session Manager without NAT or public IP
+# ==================================================
+
+resource "aws_vpc_endpoint" "consumer_ssm" {
+  for_each = toset([
+    "ssm",
+    "ssmmessages",
+    "ec2messages"
+  ])
+
+  vpc_id              = aws_vpc.consumer.id
+  service_name        = "com.amazonaws.ap-south-1.${each.key}"
+  vpc_endpoint_type   = "Interface"
+  subnet_ids          = [aws_subnet.consumer_private.id]
+  security_group_ids  = [aws_security_group.consumer_endpoint_sg.id]
+  private_dns_enabled = true
+
+  tags = {
+    Name = "consumer-${each.key}-endpoint"
+  }
+}
+
+# ==================================================
+# CONSUMER INTERFACE VPC ENDPOINT - PRIVATELINK
+# ==================================================
+
+resource "aws_vpc_endpoint" "consumer_endpoint" {
+  vpc_id            = aws_vpc.consumer.id
+  service_name      = aws_vpc_endpoint_service.provider_service.service_name
+  vpc_endpoint_type = "Interface"
+
+  subnet_ids = [
+    aws_subnet.consumer_private.id
+  ]
+
+  security_group_ids  = [aws_security_group.consumer_endpoint_sg.id]
+  private_dns_enabled = false
+
+  depends_on = [
+    aws_vpc_endpoint_service.provider_service,
+    aws_vpc_endpoint_service.provider_service
+  ]
+
+  tags = {
+    Name = "consumer-to-provider-endpoint"
+  }
+}
+
+# ==================================================
+# OUTPUTS
+# ==================================================
+
+output "provider_vpc_id" {
+  value = aws_vpc.provider.id
+}
+
+output "consumer_vpc_id" {
+  value = aws_vpc.consumer.id
+}
+
+output "provider_ec2_private_ip" {
+  value = aws_instance.provider_ec2.private_ip
+}
+
+output "consumer_ec2_private_ip" {
+  value = aws_instance.consumer_ec2.private_ip
+}
+
+output "provider_nlb_dns" {
+  value = aws_lb.provider_nlb.dns_name
+}
+
+output "endpoint_service_name" {
+  value = aws_vpc_endpoint_service.provider_service.service_name
+}
+
+output "consumer_endpoint_dns_names" {
+  value = [
+    for entry in aws_vpc_endpoint.consumer_endpoint.dns_entry :
+    entry.dns_name
+  ]
+}
+
+output "consumer_endpoint_id" {
+  value = aws_vpc_endpoint.consumer_endpoint.id
+}
