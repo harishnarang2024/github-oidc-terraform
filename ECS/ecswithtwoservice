@@ -1,0 +1,367 @@
+variable "aws_region" {
+  default = "us-east-1"
+}
+
+variable "vpc_cidr" {
+  default = "192.168.0.0/16"
+}
+
+variable "subnets_cidr" {
+  type    = list(string)
+  default = ["192.168.1.0/24", "192.168.2.0/24"]
+}
+
+
+variable "private_subnets_cidr" {
+  type    = list(string)
+  default = ["192.168.3.0/24", "192.168.4.0/24"]
+}
+
+variable "azs" {
+  type    = list(string)
+  default = ["us-east-1a", "us-east-1b"]
+}
+
+
+variable "instance_tags" {
+  type    = list(string)
+  default = ["Terraform-1", "Terraform-2"]
+}
+
+
+variable "ecs_task_execution_role" {
+  default     = "myECcsTaskExecutionRole"
+  description = "ECS task execution role name"
+}
+
+
+
+variable "app_image" {
+  default     = "nginx:latest"
+  description = "docker image to run in this ECS cluster"
+}
+
+
+
+variable "app_port" {
+  default     = "80"
+  description = "portexposed on the docker image"
+}
+
+
+variable "app_count" {
+  default     = "1" #choose 2 bcz i have choosen 2 AZ
+  description = "numer of docker containers to run"
+}
+
+variable "health_check_path" {
+  default = "/"
+}
+
+variable "fargate_cpu" {
+  default     = "1024"
+  description = "fargate instacne CPU units to provision,my requirent 1 vcpu so gave 1024"
+}
+
+variable "fargate_memory" {
+  default     = "2048"
+  description = "Fargate instance memory to provision (in MiB) not MB"
+}
+
+
+
+provider "aws" {
+  region = var.aws_region
+}
+
+resource "aws_vpc" "terra_vpc" {
+  cidr_block = var.vpc_cidr
+  tags = {
+    Name = "TerraVPC"
+  }
+}
+
+resource "aws_internet_gateway" "terra_igw" {
+  vpc_id = aws_vpc.terra_vpc.id
+  tags = {
+    Name = "terra-gw"
+  }
+
+}
+
+resource "aws_subnet" "public" {
+  count             = length(var.subnets_cidr)
+  vpc_id            = aws_vpc.terra_vpc.id
+  cidr_block        = element(var.subnets_cidr, count.index)
+  availability_zone = element(var.azs, count.index)
+  tags = {
+    Name = "Subnet-${count.index + 1}"
+  }
+}
+
+
+resource "aws_subnet" "private" {
+  count             = length(var.private_subnets_cidr)
+  vpc_id            = aws_vpc.terra_vpc.id
+  cidr_block        = element(var.private_subnets_cidr, count.index)
+  availability_zone = element(var.azs, count.index)
+  tags = {
+    Name = "Subnet-${count.index + 1}"
+  }
+}
+
+
+resource "aws_route_table" "public_rt" {
+  vpc_id = aws_vpc.terra_vpc.id
+  route {
+    cidr_block = "0.0.0.0/0"
+    gateway_id = aws_internet_gateway.terra_igw.id
+  }
+  tags = {
+    Name = "publicRouteTable"
+  }
+}
+
+
+
+resource "aws_route_table_association" "a" {
+  count          = length(var.subnets_cidr)
+  subnet_id      = element(aws_subnet.public.*.id, count.index)
+  route_table_id = aws_route_table.public_rt.id
+}
+
+
+resource "aws_eip" "test-eip" {
+  count      = length(var.private_subnets_cidr)
+  #vpc        = true
+  depends_on = [aws_internet_gateway.terra_igw]
+}
+
+
+resource "aws_nat_gateway" "test-natgw" {
+  count         = length(var.private_subnets_cidr)
+  subnet_id     = element(aws_subnet.public.*.id, count.index)
+  allocation_id = element(aws_eip.test-eip.*.id, count.index)
+}
+
+
+resource "aws_route_table" "private" {
+  count  = length(var.private_subnets_cidr)
+  vpc_id = aws_vpc.terra_vpc.id
+
+  route {
+    cidr_block     = "0.0.0.0/0"
+    nat_gateway_id = element(aws_nat_gateway.test-natgw.*.id, count.index)
+  }
+}
+
+
+
+resource "aws_route_table_association" "private" {
+  count          = length(var.private_subnets_cidr)
+  subnet_id      = element(aws_subnet.private.*.id, count.index)
+  route_table_id = element(aws_route_table.private.*.id, count.index)
+}
+
+
+
+
+resource "aws_security_group" "default" {
+  name        = "sg"
+  description = "Security group for backend servers and private ELBs"
+  vpc_id      = aws_vpc.terra_vpc.id
+
+  # SSH access from anywhere
+  ingress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  # Outbound internet access
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+
+
+
+resource "aws_iam_role" "ecs_task_execution_role" {
+  name = var.ecs_task_execution_role
+
+  assume_role_policy = <<EOF
+{
+ "Version": "2012-10-17",
+ "Statement": [
+   {
+     "Action": "sts:AssumeRole",
+     "Principal": {
+       "Service": "ecs-tasks.amazonaws.com"
+     },
+     "Effect": "Allow",
+     "Sid": ""
+   }
+ ]
+}
+EOF
+}
+
+
+resource "aws_iam_role_policy_attachment" "ecs-task-execution-role-policy-attachment" {
+  role       = aws_iam_role.ecs_task_execution_role.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+}
+
+
+resource "aws_ecs_cluster" "test-cluster" {
+  name = "maa"
+}
+
+
+resource "aws_ecs_task_definition" "test-def1" {
+  family                   = "nginx-task"
+  execution_role_arn       = aws_iam_role.ecs_task_execution_role.arn
+  network_mode             = "awsvpc"
+  requires_compatibilities = ["FARGATE"]
+  cpu                      = var.fargate_cpu
+  memory                   = var.fargate_memory
+  # container_definitions    = "${data.template_file.testapp1.rendered}"
+  container_definitions = <<DEFINITION
+[
+  {
+    "image": "nginx",
+    "cpu": 1024,
+    "memory": 2048,
+    "name": "nginx",
+    "networkMode": "awsvpc",
+    "portMappings": [
+      {
+        "containerPort": 80,
+        "hostPort": 80
+      }
+    ]
+  }
+]
+DEFINITION
+
+}
+
+
+
+resource "aws_ecs_service" "test-service1" {
+  name            = "nginx-service"
+  cluster         = aws_ecs_cluster.test-cluster.id
+  task_definition = aws_ecs_task_definition.test-def1.arn
+  desired_count   = var.app_count
+  launch_type     = "FARGATE"
+
+  network_configuration {
+    security_groups  = [aws_security_group.default.id]
+    subnets          = aws_subnet.private.*.id
+    assign_public_ip = false
+  }
+  load_balancer {
+    target_group_arn = aws_alb_target_group.myapp-tg.arn
+    container_name   = "nginx"
+    container_port   = var.app_port
+  }
+
+  depends_on = [aws_iam_role_policy_attachment.ecs-task-execution-role-policy-attachment, aws_alb_listener.testapp]
+}
+
+
+resource "aws_ecs_task_definition" "test-def2" {
+  family                   = "httpd-task"
+  execution_role_arn       = aws_iam_role.ecs_task_execution_role.arn
+  network_mode             = "awsvpc"
+  requires_compatibilities = ["FARGATE"]
+  cpu                      = var.fargate_cpu
+  memory                   = var.fargate_memory
+  # container_definitions    = "${data.template_file.testapp1.rendered}"
+  container_definitions = <<DEFINITION
+[
+  {
+    "image": "httpd",
+    "cpu": 1024,
+    "memory": 2048,
+    "name": "httpd",
+    "networkMode": "awsvpc",
+    "portMappings": [
+      {
+        "containerPort": 80,
+        "hostPort": 80
+      }
+    ]
+  }
+]
+DEFINITION
+
+}
+
+resource "aws_ecs_service" "test-service2" {
+  name            = "httpd-service"
+  cluster         = aws_ecs_cluster.test-cluster.id
+  task_definition = aws_ecs_task_definition.test-def2.arn
+  desired_count   = var.app_count
+  launch_type     = "FARGATE"
+
+  network_configuration {
+    security_groups  = [aws_security_group.default.id]
+    subnets          = aws_subnet.private.*.id
+    assign_public_ip = false
+  }
+
+  load_balancer {
+    target_group_arn = aws_alb_target_group.myapp-tg.arn
+    container_name   = "httpd"
+    container_port   = var.app_port
+  }
+
+
+  depends_on = [aws_iam_role_policy_attachment.ecs-task-execution-role-policy-attachment, aws_alb_listener.testapp]
+}
+
+
+resource "aws_alb" "alb" {
+  name            = "myapp-load-balancer"
+  subnets         = aws_subnet.public.*.id
+  security_groups = [aws_security_group.default.id]
+}
+
+
+resource "aws_alb_target_group" "myapp-tg" {
+  name        = "myapp-tg"
+  port        = 80
+  protocol    = "HTTP"
+  target_type = "ip"
+  #  vpc_id      = aws_vpc.test-vpc.id
+  vpc_id = aws_vpc.terra_vpc.id
+
+  health_check {
+    healthy_threshold   = 2
+    unhealthy_threshold = 2
+    timeout             = 3
+    protocol            = "HTTP"
+    matcher             = "200"
+    path                = var.health_check_path
+    interval            = 30
+  }
+}
+
+#redirecting all incomming traffic from ALB to the target group
+resource "aws_alb_listener" "testapp" {
+  load_balancer_arn = aws_alb.alb.id
+  port              = var.app_port
+  protocol          = "HTTP"
+  #ssl_policy        = "ELBSecurityPolicy-2016-08"
+  #certificate_arn   = "arn:aws:iam::187416307283:server-certificate/test_cert_rab3wuqwgja25ct3n4jdj2tzu4"
+  #enable above 2 if you are using HTTPS listner and change protocal from HTTPS to HTTPS
+  default_action {
+    type             = "forward"
+    target_group_arn = aws_alb_target_group.myapp-tg.arn
+  }
+}
