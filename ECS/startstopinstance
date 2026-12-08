@@ -1,0 +1,83 @@
+
+name: AWS EC2 Start and Stop
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Select EC2 action
+        required: true
+        type: choice
+        options:
+          - start
+          - stop
+
+      authentication:
+        description: Select AWS authentication method
+        required: true
+        type: choice
+        options:
+          - oidc
+          - access-key
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+
+  # --------------------------------
+  # OIDC Authentication
+  # --------------------------------
+  ec2-oidc:
+    name: EC2 using OIDC
+    if: ${{ inputs.authentication == 'oidc' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Configure AWS credentials using OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Start EC2
+        if: ${{ inputs.action == 'start' }}
+        run: |
+          aws ec2 start-instances \
+            --instance-ids ${{ secrets.AWS_EC2_INSTANCE_ID }}
+
+      - name: Stop EC2
+        if: ${{ inputs.action == 'stop' }}
+        run: |
+          aws ec2 stop-instances \
+            --instance-ids ${{ secrets.AWS_EC2_INSTANCE_ID }}
+
+  # --------------------------------
+  # Access Key Authentication
+  # --------------------------------
+  ec2-access-key:
+    name: EC2 using Access Keys
+    if: ${{ inputs.authentication == 'access-key' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Start EC2
+        if: ${{ inputs.action == 'start' }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ secrets.AWS_REGION }}
+        run: |
+          aws ec2 start-instances \
+            --instance-ids ${{ secrets.AWS_EC2_INSTANCE_ID }}
+
+      - name: Stop EC2
+        if: ${{ inputs.action == 'stop' }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ secrets.AWS_REGION }}
+        run: |
+          aws ec2 stop-instances \
+            --instance-ids ${{ secrets.AWS_EC2_INSTANCE_ID }}
