@@ -1,0 +1,48 @@
+
+name: Shutdown AWS EC2
+
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+
+  # --------------------------------
+  # METHOD 1: OIDC Authentication
+  # --------------------------------
+  shutdown-oidc:
+    name: Shutdown EC2 using OIDC
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Configure AWS credentials using OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Stop EC2 Instance using OIDC
+        run: |
+          aws ec2 stop-instances \
+            --instance-ids ${{ secrets.AWS_EC2_INSTANCE_ID }}
+
+  # --------------------------------
+  # METHOD 2: Access Key Authentication
+  # --------------------------------
+  shutdown-access-key:
+    name: Shutdown EC2 using Access Keys
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Stop EC2 Instance using Access Keys
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ secrets.AWS_REGION }}
+
+        run: |
+          aws ec2 stop-instances \
+            --instance-ids ${{ secrets.AWS_EC2_INSTANCE_ID }}
