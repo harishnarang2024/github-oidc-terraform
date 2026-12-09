@@ -1,0 +1,1167 @@
+# AWS IAM POLICIES – COMPLETE PRACTICAL GUIDE
+
+**Topics:** Amazon S3 IAM Policies, S3 Bucket Policies, EC2 Region Restrictions, Instance-Type Restrictions, and Production Examples.
+
+---
+
+# PART 1: AMAZON S3 IAM POLICIES
+
+## 1. S3 Programmatic Access Policy
+
+**Scenario:**
+
+An application running on EC2, Lambda, or an external system needs programmatic access to a specific S3 bucket.
+
+Required permissions:
+- List objects.
+- Upload objects.
+- Download objects.
+- Delete objects.
+
+**Policy Type:** IAM Identity-Based Policy.
+
+**Policy JSON:**
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ListSpecificBucket",
+      "Effect": "Allow",
+      "Action": [
+        "s3:ListBucket"
+      ],
+      "Resource": "arn:aws:s3:::amzn-s3-demo-bucket"
+    },
+    {
+      "Sid": "ManageBucketObjects",
+      "Effect": "Allow",
+      "Action": [
+        "s3:PutObject",
+        "s3:GetObject",
+        "s3:DeleteObject"
+      ],
+      "Resource": "arn:aws:s3:::amzn-s3-demo-bucket/*"
+    }
+  ]
+}
+```
+
+**Explanation:**
+
+| Action | Purpose |
+|---|---|
+| s3:ListBucket | Lists objects inside the bucket |
+| s3:PutObject | Uploads objects |
+| s3:GetObject | Downloads objects |
+| s3:DeleteObject | Deletes objects |
+
+**Important ARN Difference:**
+
+- `arn:aws:s3:::mybucket` refers to the bucket itself.
+- `arn:aws:s3:::mybucket/*` refers to objects inside the bucket.
+
+**Expected Result:** The application can list, upload, download, and delete objects in the specified bucket, subject to other applicable policies.
+
+---
+
+## 2. S3 Console Access Policy
+
+**Scenario:**
+
+An IAM user needs to access S3 through the AWS Management Console.
+
+The user should:
+- See bucket names.
+- Open a specific bucket.
+- List objects.
+- Upload, download, and delete objects.
+
+**Policy Type:** IAM Identity-Based Policy.
+
+**Policy JSON:**
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ListAllBuckets",
+      "Effect": "Allow",
+      "Action": [
+        "s3:ListAllMyBuckets"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ListSpecificBucket",
+      "Effect": "Allow",
+      "Action": [
+        "s3:ListBucket"
+      ],
+      "Resource": "arn:aws:s3:::amzn-s3-demo-bucket"
+    },
+    {
+      "Sid": "ManageBucketObjects",
+      "Effect": "Allow",
+      "Action": [
+        "s3:PutObject",
+        "s3:GetObject",
+        "s3:DeleteObject"
+      ],
+      "Resource": "arn:aws:s3:::amzn-s3-demo-bucket/*"
+    }
+  ]
+}
+```
+
+**Explanation:**
+
+| Action | Purpose |
+|---|---|
+| s3:ListAllMyBuckets | Displays bucket names in the AWS account |
+| s3:ListBucket | Lists objects inside the specified bucket |
+| s3:PutObject | Uploads objects |
+| s3:GetObject | Downloads objects |
+| s3:DeleteObject | Deletes objects |
+
+**Important:** `s3:ListAllMyBuckets` allows users to see bucket names. It does not grant access to every bucket's contents. Some additional permissions, such as `s3:GetBucketLocation`, may be needed for certain console operations.
+
+---
+
+## 3. S3 Read-Only Access Policy
+
+**Scenario:**
+
+A developer needs to access `mybucket` but must not upload or delete objects.
+
+Required permissions:
+- List objects.
+- Download objects.
+- No upload.
+- No deletion.
+
+**Policy Type:** IAM Identity-Based Policy.
+
+**Policy JSON:**
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ListSpecificBucket",
+      "Effect": "Allow",
+      "Action": [
+        "s3:ListBucket"
+      ],
+      "Resource": "arn:aws:s3:::mybucket"
+    },
+    {
+      "Sid": "ReadObjects",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject"
+      ],
+      "Resource": "arn:aws:s3:::mybucket/*"
+    }
+  ]
+}
+```
+
+**Explanation:**
+
+- `ListBucket`: Allows the developer to list objects.
+- `GetObject`: Allows downloading objects.
+- No `PutObject`: Does not grant upload permission.
+- No `DeleteObject`: Does not grant deletion permission.
+
+**Expected Result:**
+
+| Operation | Permission |
+|---|---|
+| List objects | Allowed |
+| Download objects | Allowed |
+| Upload objects | Not granted |
+| Delete objects | Not granted |
+
+---
+
+## 4. S3 Read-Only Access with KMS Decryption
+
+**Scenario:**
+
+Your S3 bucket uses SSE-KMS encryption.
+
+A developer can list and download objects, but the objects are encrypted using a customer-managed KMS key.
+
+The developer needs both S3 and KMS permissions.
+
+**Policy Type:** IAM Identity-Based Policy.
+
+**Policy JSON:**
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ListSpecificBucket",
+      "Effect": "Allow",
+      "Action": [
+        "s3:ListBucket"
+      ],
+      "Resource": "arn:aws:s3:::mybucket"
+    },
+    {
+      "Sid": "ReadObjects",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject"
+      ],
+      "Resource": "arn:aws:s3:::mybucket/*"
+    },
+    {
+      "Sid": "DecryptS3Objects",
+      "Effect": "Allow",
+      "Action": [
+        "kms:Decrypt"
+      ],
+      "Resource": "arn:aws:kms:REGION:ACCOUNT_ID:key/KMS_KEY_ID"
+    }
+  ]
+}
+```
+
+**Explanation:**
+
+| Permission | Purpose |
+|---|---|
+| s3:ListBucket | Lists objects |
+| s3:GetObject | Downloads objects |
+| kms:Decrypt | Decrypts SSE-KMS encrypted objects |
+
+**Important:** The KMS key policy must also allow the identity or delegate access appropriately. Adding `kms:Decrypt` to an IAM policy alone does not guarantee access.
+
+---
+
+## 5. S3 Write-Only Access Policy
+
+**Scenario:**
+
+An application should upload files to `mybucket`, but should not download or delete existing objects.
+
+**Policy Type:** IAM Identity-Based Policy.
+
+**Policy JSON:**
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "UploadObjects",
+      "Effect": "Allow",
+      "Action": [
+        "s3:PutObject"
+      ],
+      "Resource": "arn:aws:s3:::mybucket/*"
+    }
+  ]
+}
+```
+
+**Explanation:**
+
+- `PutObject`: Allows uploading objects.
+- No `GetObject`: Does not grant downloading.
+- No `DeleteObject`: Does not grant deletion.
+- No `ListBucket`: Does not grant listing bucket contents.
+
+**Use Cases:** Backup applications, upload services, and automated file-transfer applications.
+
+---
+
+## 6. Restrict S3 Access to a Specific Folder
+
+**Scenario:**
+
+Suppose your S3 bucket contains:
+
+```text
+mybucket/
+│
+├── reports/
+│   ├── report1.pdf
+│   └── report2.pdf
+│
+├── finance/
+│   └── salary.xlsx
+│
+├── backups/
+│   └── backup.zip
+│
+└── logs/
+    └── application.log
+```
+
+A developer should access only the `reports/` folder.
+
+**Policy Type:** IAM Identity-Based Policy.
+
+**Policy JSON:**
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ListReportsFolder",
+      "Effect": "Allow",
+      "Action": [
+        "s3:ListBucket"
+      ],
+      "Resource": "arn:aws:s3:::mybucket",
+      "Condition": {
+        "StringLike": {
+          "s3:prefix": [
+            "reports/",
+            "reports/*"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "ReadWriteReportsObjects",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject"
+      ],
+      "Resource": "arn:aws:s3:::mybucket/reports/*"
+    }
+  ]
+}
+```
+
+**Explanation:**
+
+- `s3:prefix` restricts which object keys can be listed.
+- `reports/` allows listing the reports folder.
+- `reports/*` allows listing objects inside that folder.
+- The object ARN restricts access to the reports prefix.
+
+**Expected Result:**
+
+| Folder | Access |
+|---|---|
+| reports/ | Allowed |
+| finance/ | Not granted |
+| backups/ | Not granted |
+| logs/ | Not granted |
+
+**Important:** This policy grants access only to `reports/`. If another policy grants broader access, that additional permission may still apply. Use explicit Deny if you need to enforce a strict boundary.
+
+---
+
+## 7. Explicitly Deny S3 Object Deletion
+
+**Scenario:**
+
+Your company allows users to upload and download objects but does not want them to delete objects.
+
+**Policy Type:** IAM Identity-Based Policy.
+
+**Policy JSON:**
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DenyObjectDeletion",
+      "Effect": "Deny",
+      "Action": [
+        "s3:DeleteObject",
+        "s3:DeleteObjectVersion"
+      ],
+      "Resource": "arn:aws:s3:::mybucket/*"
+    }
+  ]
+}
+```
+
+**Explanation:**
+
+- `Deny`: Explicitly blocks the specified actions.
+- `DeleteObject`: Blocks normal object deletion.
+- `DeleteObjectVersion`: Blocks deletion of specific object versions.
+
+**Important IAM Rule:** An explicit Deny overrides an Allow from another applicable IAM or resource-based policy.
+
+---
+
+## 8. Restrict S3 Access to a Specific Public IP
+
+**Scenario:**
+
+Your company wants employees to access `mybucket` only from the office network.
+
+Office public IP:
+
+`203.0.113.10/32`
+
+**Policy Type:** IAM Identity-Based Policy.
+
+**Policy JSON:**
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ListBucketFromOfficeIP",
+      "Effect": "Allow",
+      "Action": [
+        "s3:ListBucket"
+      ],
+      "Resource": "arn:aws:s3:::mybucket",
+      "Condition": {
+        "IpAddress": {
+          "aws:SourceIp": "203.0.113.10/32"
+        }
+      }
+    },
+    {
+      "Sid": "ReadWriteObjectsFromOfficeIP",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject"
+      ],
+      "Resource": "arn:aws:s3:::mybucket/*",
+      "Condition": {
+        "IpAddress": {
+          "aws:SourceIp": "203.0.113.10/32"
+        }
+      }
+    }
+  ]
+}
+```
+
+**Explanation:**
+
+- `aws:SourceIp`: Checks the source IP of the request.
+- `IpAddress`: Allows the request when the IP matches the specified range.
+- `/32`: Represents one IPv4 address.
+
+**Expected Result:** Requests from the specified office IP can receive the permissions granted by this policy.
+
+**Important:** This Allow policy alone does not prevent access granted by other policies. For a strict IP restriction, use an appropriately designed explicit Deny.
+
+---
+
+## 9. Restrict S3 Access to a Specific VPC Endpoint
+
+**Scenario:**
+
+Your company has an S3 VPC endpoint and wants `mybucket` to be accessed only through that endpoint.
+
+VPC Endpoint:
+
+`vpce-1234567890abcdef0`
+
+**Policy Type:** S3 Bucket Policy.
+
+**Policy JSON:**
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DenyAccessOutsideApprovedVPCEndpoint",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "s3:*",
+      "Resource": [
+        "arn:aws:s3:::mybucket",
+        "arn:aws:s3:::mybucket/*"
+      ],
+      "Condition": {
+        "StringNotEquals": {
+          "aws:SourceVpce": "vpce-1234567890abcdef0"
+        }
+      }
+    }
+  ]
+}
+```
+
+**Explanation:**
+
+| Element | Meaning |
+|---|---|
+| Principal: * | Applies to all principals |
+| Action: s3:* | Covers all S3 actions |
+| Resource | Applies to the bucket and its objects |
+| aws:SourceVpce | Checks which VPC endpoint was used |
+| StringNotEquals | Denies requests not using the approved endpoint |
+
+**Expected Result:**
+
+| Request Source | Result |
+|---|---|
+| Approved VPC endpoint | Not denied by this statement |
+| Another VPC endpoint | Denied |
+| Public internet | Denied |
+| Console request not using this endpoint | Denied |
+
+**Important:** This is a restrictive policy. It does not grant access through the endpoint; the requester still needs appropriate permissions. Plan exceptions for legitimate AWS service integrations and administrative access before applying it.
+
+---
+
+## 10. Allow S3 Read Access Based on Object Tags
+
+**Scenario:**
+
+Your bucket contains objects belonging to different departments.
+
+A user should download only objects tagged:
+
+`Department = Finance`
+
+**Policy Type:** IAM Identity-Based Policy.
+
+**Policy JSON:**
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadFinanceObjects",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject"
+      ],
+      "Resource": "arn:aws:s3:::mybucket/*",
+      "Condition": {
+        "StringEquals": {
+          "s3:ExistingObjectTag/Department": "Finance"
+        }
+      }
+    }
+  ]
+}
+```
+
+**Explanation:**
+
+- `s3:ExistingObjectTag/Department`: Checks the existing object tag.
+- `StringEquals`: Matches the value `Finance`.
+- `GetObject`: Allows downloading matching objects.
+
+**Expected Result:**
+
+| Object | Department Tag | Access Under This Policy |
+|---|---|---|
+| report1.pdf | Finance | Allowed |
+| report2.pdf | HR | Not allowed |
+| report3.pdf | IT | Not allowed |
+
+**Use Cases:** Department-based access, data classification, and tag-based access control.
+
+---
+
+# PART 2: S3 BUCKET POLICIES
+
+## 11. Static Website Hosting – Public Read Access
+
+**Scenario:**
+
+You are hosting a static website using an S3 bucket.
+
+Website visitors should be able to access HTML, CSS, JavaScript, and image files without AWS authentication.
+
+**Policy Type:** S3 Bucket Policy.
+
+**Policy JSON:**
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "PublicReadForWebsite",
+      "Effect": "Allow",
+      "Principal": "*",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::my-static-website-bucket/*"
+    }
+  ]
+}
+```
+
+**Explanation:**
+
+| Element | Meaning |
+|---|---|
+| Principal: * | Anyone can make the permitted request |
+| s3:GetObject | Allows reading website files |
+| my-static-website-bucket/* | Applies to all objects in the bucket |
+
+**Important Requirements:**
+
+1. Enable static website hosting.
+2. Configure S3 Block Public Access settings to permit the intended public policy.
+3. Apply the bucket policy.
+4. Do not grant public write or delete permissions.
+
+**Production Recommendation:** Consider CloudFront with Origin Access Control for HTTPS delivery without exposing the S3 bucket publicly.
+
+---
+
+## 12. Grant Access to a Specific IAM User Through a Bucket Policy
+
+**Scenario:**
+
+You own an S3 bucket and want to grant a specific IAM user access through the bucket policy.
+
+IAM User:
+
+`arn:aws:iam::111111111111:user/developer`
+
+**Policy Type:** S3 Bucket Policy.
+
+**Policy JSON:**
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AllowDeveloperToListBucket",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "arn:aws:iam::111111111111:user/developer"
+      },
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::mybucket"
+    },
+    {
+      "Sid": "AllowDeveloperToReadObjects",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "arn:aws:iam::111111111111:user/developer"
+      },
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::mybucket/*"
+    }
+  ]
+}
+```
+
+**Explanation:**
+
+- `Principal`: Identifies the IAM user receiving access.
+- `ListBucket`: Allows listing bucket contents.
+- `GetObject`: Allows downloading objects.
+
+This is a resource-based policy because it is attached to the bucket.
+
+---
+
+## 13. Grant Access to an External AWS Account
+
+**Scenario:**
+
+Your company owns an S3 bucket in Account A.
+
+Another company has an AWS account, Account B.
+
+You want Account B to list and download objects from your bucket.
+
+| Account | Account ID |
+|---|---|
+| Bucket Owner – Account A | 111111111111 |
+| External Account – Account B | 222222222222 |
+
+**Policy Type:** S3 Bucket Policy.
+
+**Policy JSON – Attached to the Bucket in Account A:**
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AllowExternalAccountToListBucket",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "arn:aws:iam::222222222222:root"
+      },
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::mybucket"
+    },
+    {
+      "Sid": "AllowExternalAccountToReadObjects",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "arn:aws:iam::222222222222:root"
+      },
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::mybucket/*"
+    }
+  ]
+}
+```
+
+**Explanation:**
+
+- `Principal` identifies the external AWS account.
+- The account `root` ARN delegates access to that account; it does not mean only the root user.
+- An administrator in Account B can grant the required permissions to its IAM user or role.
+
+**Important:** Cross-account access normally requires authorization on both sides:
+
+1. Account A's bucket policy must allow Account B.
+2. Account B's IAM identity policy must allow the required S3 actions.
+
+Explicit Deny statements and other applicable restrictions can still block access.
+
+---
+
+# PART 3: EC2 REGION AND INSTANCE-TYPE RESTRICTIONS
+
+## 14. Deny EC2 Operations Outside Approved Regions
+
+**Scenario:**
+
+Your company permits EC2 operations only in:
+
+- Mumbai: `ap-south-1`
+- N. Virginia: `us-east-1`
+
+Users must not perform EC2 operations in other Regions.
+
+**Policy Type:** IAM Identity-Based Policy.
+
+**Policy JSON:**
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DenyEC2OutsideApprovedRegions",
+      "Effect": "Deny",
+      "Action": "ec2:*",
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": {
+          "aws:RequestedRegion": [
+            "ap-south-1",
+            "us-east-1"
+          ]
+        }
+      }
+    }
+  ]
+}
+```
+
+**Explanation:**
+
+| Element | Meaning |
+|---|---|
+| ec2:* | All EC2 API actions |
+| Resource: * | All applicable resources |
+| aws:RequestedRegion | Checks the Region to which the API request is sent |
+| StringNotEquals | Matches requests outside the approved Region list |
+| Deny | Explicitly blocks those requests |
+
+**Expected Result:**
+
+| Requested Region | Result |
+|---|---|
+| ap-south-1 | Not denied by this statement |
+| us-east-1 | Not denied by this statement |
+| eu-west-1 | Denied |
+| ap-southeast-1 | Denied |
+
+**Important:** This policy does not grant permissions in Mumbai or N. Virginia. Users still need appropriate Allow permissions.
+
+---
+
+## 15. Deny Unapproved EC2 Instance Types
+
+**Scenario:**
+
+Your company allows only these EC2 instance types:
+
+- `t2.micro`
+- `t3.micro`
+
+Users must not launch other instance types.
+
+**Policy Type:** IAM Identity-Based Policy.
+
+**Policy JSON:**
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DenyUnapprovedInstanceTypes",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:RunInstances"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": {
+          "ec2:InstanceType": [
+            "t2.micro",
+            "t3.micro"
+          ]
+        }
+      }
+    }
+  ]
+}
+```
+
+**Explanation:**
+
+| Element | Meaning |
+|---|---|
+| ec2:RunInstances | Controls EC2 instance launches |
+| ec2:InstanceType | Checks the requested instance type |
+| StringNotEquals | Matches instance types outside the approved list |
+| Deny | Blocks unapproved instance types |
+
+**Expected Result:**
+
+| Instance Type | Result |
+|---|---|
+| t2.micro | Not denied by this statement |
+| t3.micro | Not denied by this statement |
+| t3.small | Denied |
+| m5.large | Denied |
+
+**Important:** This policy does not grant launch permissions for approved types. The user still needs permissions for the AMI, subnet, security group, and other resources involved in launching an instance.
+
+---
+
+## 16. Allow EC2 Operations Only in Mumbai
+
+**Scenario:**
+
+An IAM identity should receive EC2 permissions only when making requests to the Mumbai Region.
+
+**Policy Type:** IAM Identity-Based Policy.
+
+**Policy JSON:**
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AllowEC2InMumbai",
+      "Effect": "Allow",
+      "Action": "ec2:*",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "ap-south-1"
+        }
+      }
+    }
+  ]
+}
+```
+
+**Explanation:**
+
+- `Effect: Allow`: Grants the specified EC2 actions when the condition matches.
+- `StringEquals`: Checks whether the requested Region is `ap-south-1`.
+- The statement does not grant EC2 permissions in other Regions.
+
+**Important:** This is not an explicit Deny outside Mumbai. If another policy grants EC2 access elsewhere, that permission may still apply.
+
+---
+
+## 17. EC2-Specific Condition Key – ec2:Region
+
+AWS also provides an EC2-specific condition key called `ec2:Region`.
+
+**Scenario:**
+
+Deny EC2 operations outside Mumbai.
+
+**Policy Type:** IAM Identity-Based Policy.
+
+**Policy JSON:**
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DenyEC2OutsideMumbai",
+      "Effect": "Deny",
+      "Action": "ec2:*",
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": {
+          "ec2:Region": "ap-south-1"
+        }
+      }
+    }
+  ]
+}
+```
+
+**Explanation:**
+
+| Condition Key | Meaning |
+|---|---|
+| aws:RequestedRegion | AWS global condition key that checks the Region to which an API request is sent |
+| ec2:Region | EC2-specific condition key that checks the Region associated with the EC2 request or resource context |
+
+**Important:** These condition keys are not interchangeable in every policy scenario. Check the EC2 Service Authorization Reference for the actions and condition keys supported by the particular operation.
+
+---
+
+## 18. Deny All AWS Service Requests Outside Mumbai and N. Virginia
+
+**Scenario:**
+
+Your company wants to restrict AWS API requests to:
+
+- Mumbai: `ap-south-1`
+- N. Virginia: `us-east-1`
+
+**Policy Type:** IAM Identity-Based Policy, or an organization-level guardrail when centrally enforced.
+
+**Policy JSON:**
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DenyOutsideApprovedRegions",
+      "Effect": "Deny",
+      "Action": "*",
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": {
+          "aws:RequestedRegion": [
+            "ap-south-1",
+            "us-east-1"
+          ]
+        }
+      }
+    }
+  ]
+}
+```
+
+**Explanation:**
+
+- `Action: "*"`: Applies to all AWS actions.
+- `Resource: "*"`: Applies to all applicable resources.
+- `aws:RequestedRegion`: Checks the Region of the API request.
+- `StringNotEquals`: Matches requests outside the approved Regions.
+- `Deny`: Blocks those requests.
+
+**Important Considerations:**
+
+- This is a broad restriction across AWS services, not just EC2.
+- Global services and cross-Region operations require special consideration.
+- Test the policy carefully before enforcing it.
+- AWS Organizations SCPs are often better suited to centrally managed organizational Region restrictions.
+
+---
+
+# PART 4: REAL-WORLD PRODUCTION EXAMPLE
+
+## 19. Restrict AWS Regions and EC2 Instance Types Together
+
+**Scenario:**
+
+Suppose your company has the following requirements:
+
+1. IAM users can perform AWS operations only in Mumbai and N. Virginia.
+2. EC2 instances must use only `t3.micro` and `t3.small`.
+3. Users cannot launch EC2 instances in other Regions.
+4. Users cannot launch unapproved instance types.
+
+**Policy Type:** IAM Identity-Based Policy.
+
+**Combined Policy JSON:**
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DenyOutsideApprovedRegions",
+      "Effect": "Deny",
+      "Action": "*",
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": {
+          "aws:RequestedRegion": [
+            "ap-south-1",
+            "us-east-1"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "DenyUnapprovedInstanceTypes",
+      "Effect": "Deny",
+      "Action": "ec2:RunInstances",
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": {
+          "ec2:InstanceType": [
+            "t3.micro",
+            "t3.small"
+          ]
+        }
+      }
+    }
+  ]
+}
+```
+
+**Expected Result:**
+
+| User Action | Result |
+|---|---|
+| Launch t3.micro in Mumbai | Not denied by these statements |
+| Launch t3.small in N. Virginia | Not denied by these statements |
+| Launch m5.large in Mumbai | Denied |
+| Launch t3.micro in Europe | Denied |
+| Launch t3.small in Mumbai | Not denied by these statements |
+
+**Important:** Not denied does not mean automatically allowed. The user still needs the necessary Allow permissions.
+
+---
+
+# PART 5: QUICK IAM POLICY REFERENCE
+
+## 20. Allow vs Deny
+
+| Effect | Meaning |
+|---|---|
+| Allow | Grants the specified permission if no overriding restriction applies |
+| Deny | Explicitly blocks the specified permission |
+
+**Most Important IAM Rule:**
+
+Explicit Deny always overrides Allow.
+
+---
+
+## 21. Common IAM Condition Operators
+
+| Operator | Meaning | Example |
+|---|---|---|
+| StringEquals | Exact string match | Region equals ap-south-1 |
+| StringNotEquals | Value does not match specified values | Deny other Regions |
+| StringLike | Pattern matching using wildcards | reports/* |
+| IpAddress | Checks whether an IP matches an IP range | Office IP restriction |
+| NotIpAddress | Checks whether an IP is outside an IP range | Deny requests outside office IP |
+
+---
+
+## 22. Understanding S3 ARN Formats
+
+| ARN | Refers To |
+|---|---|
+| arn:aws:s3:::mybucket | The S3 bucket |
+| arn:aws:s3:::mybucket/* | All objects in the bucket |
+| arn:aws:s3:::mybucket/reports/* | Objects under the reports prefix |
+
+---
+
+## 23. IAM Policy vs S3 Bucket Policy
+
+| Requirement | Recommended Policy |
+|---|---|
+| Give IAM user access to a bucket in the same account | IAM identity-based policy |
+| Give EC2 or Lambda access to S3 | IAM role policy |
+| Give an external AWS account access to a bucket | S3 bucket policy plus external IAM permissions |
+| Allow public website visitors to read objects | S3 bucket policy |
+| Restrict access to a VPC endpoint | S3 bucket policy |
+| Apply permissions to an IAM identity | IAM identity-based policy |
+| Enforce organization-wide restrictions | AWS Organizations SCP, where appropriate |
+
+---
+
+## 24. Best Practices
+
+1. Follow the principle of least privilege.
+2. Avoid `s3:*` unless there is a clear administrative requirement.
+3. Use IAM roles instead of long-term access keys for EC2 and Lambda workloads.
+4. Use explicit Deny carefully because it overrides Allow.
+5. Use bucket policies for resource-level restrictions and cross-account access.
+6. For SSE-KMS objects, verify both IAM permissions and KMS key policy.
+7. Test Region restrictions against global AWS services.
+8. Use SCPs for centrally enforced organizational guardrails.
+9. Avoid public S3 access unless explicitly required.
+10. Validate policies using the IAM Policy Simulator and non-production identities before production deployment.
+
+---
+
+## 25. Official AWS Documentation
+
+1. Amazon S3 policy actions and permissions:  
+   https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-with-s3-policy-actions.html
+
+2. S3 bucket policies:  
+   https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucket-policies.html
+
+3. S3 VPC endpoint restrictions:  
+   https://docs.aws.amazon.com/AmazonS3/latest/userguide/example-bucket-policies-vpc-endpoint.html
+
+4. AWS global condition keys:  
+   https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html
+
+5. EC2 Service Authorization Reference:  
+   https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html
+
+6. AWS Organizations SCPs:  
+   https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html
+
+---
+
+# FINAL SUMMARY
+
+| Policy Category | Main Purpose |
+|---|---|
+| S3 Programmatic Access | Application access to S3 |
+| S3 Console Access | Human access through AWS Console |
+| S3 Read-Only | List and download objects |
+| S3 Write-Only | Upload objects |
+| S3 Prefix Restriction | Access only a specific folder |
+| S3 Explicit Deny | Block object deletion |
+| S3 IP Restriction | Restrict access by public IP |
+| S3 VPC Endpoint Restriction | Restrict access through a specific endpoint |
+| S3 Object Tag Restriction | Control access using object tags |
+| S3 Static Website | Allow public website reads |
+| S3 Cross-Account | Share a bucket with another AWS account |
+| EC2 Region Restriction | Control where EC2 operations happen |
+| EC2 Instance-Type Restriction | Control which instance types can be launched |
+| Combined Production Policy | Enforce multiple restrictions together |
+
+**KEY TAKEAWAY:** Understand the difference between identity-based policies, resource-based policies, conditions, and explicit Deny. These are the foundations of designing secure AWS access.
