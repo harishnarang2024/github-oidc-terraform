@@ -1,0 +1,166 @@
+AssumeRole with External ID is an AWS cross-account access mechanism. It allows an IAM role in one AWS account to access resources in another AWS account, using AWS STS.
+
+The External ID helps protect against the confused deputy problem.
+
+Let's understand with an example.
+1. Scenario: Two AWS accounts
+Suppose you have:
+Account	Purpose	Account ID
+Account A	Your AWS account	111111111111
+Account B	Third-party vendor account	222222222222
+You want a vendor running in Account B to access an S3 bucket in Account A.
+
+Instead of sharing IAM user credentials, you create an IAM role in Account A.
+Account B – Vendor
+
+IAM role: vendor-application-role
+
+Calls AWS STS AssumeRole with an External ID.
+STS AssumeRole + External ID
+Account A – Your AWS account
+
+IAM role: vendor-s3-access-role
+
+Trust policy validates the vendor account and External ID.
+
+S3 bucket access
+2. Why do we need External ID?
+Imagine a vendor provides services to multiple customers.
+- Customer A has an AWS account.
+- Customer B has another AWS account.
+- Both customers allow the same vendor to assume a role.
+Without an External ID, a malicious or unintended request could cause the vendor's application to use its access to the wrong customer's role.
+
+With an External ID, each customer provides a unique identifier to the vendor. The vendor must include the correct identifier when assuming that customer's role.
+
+Example:
+Customer A External ID:
+customer-a-unique-123
+
+Customer B External ID:
+customer-b-unique-456
+The vendor must use the correct External ID for each customer.
+
+Important: External ID is not a password or secret. It is a condition used in the IAM role's trust policy.
+3. Terraform code – Account A (Role owner)
+Create an IAM role in Account A.
+resource "aws_iam_role" "vendor_s3_role" {
+  name = "vendor-s3-access-role"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+
+    Statement = [{
+      Effect = "Allow"
+
+      Principal = {
+        AWS = "arn:aws:iam::222222222222:root"
+      }
+
+      Action = "sts:AssumeRole"
+
+      Condition = {
+        StringEquals = {
+          "sts:ExternalId" = "customer-a-unique-123"
+        }
+      }
+    }]
+  })
+}
+Here:
+- 222222222222 is the vendor's AWS account.
+- sts:ExternalId checks the supplied External ID.
+- Only requests satisfying the trust policy can assume this role.
+Attach S3 permissions
+resource "aws_iam_role_policy" "vendor_s3_policy" {
+  name = "vendor-s3-access-policy"
+  role = aws_iam_role.vendor_s3_role.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+
+    Statement = [{
+      Effect = "Allow"
+
+      Action = [
+        "s3:ListBucket"
+      ]
+
+      Resource = "arn:aws:s3:::my-private-bucket"
+    },
+    {
+      Effect = "Allow"
+
+      Action = [
+        "s3:GetObject",
+        "s3:PutObject"
+      ]
+
+      Resource = "arn:aws:s3:::my-private-bucket/*"
+    }]
+  })
+}
+4. Terraform code – Account B (Vendor)
+The vendor needs an IAM identity with permission to assume the role in Account A.
+resource "aws_iam_policy" "assume_customer_role" {
+  name = "assume-customer-s3-role"
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+
+    Statement = [{
+      Effect = "Allow"
+
+      Action = [
+        "sts:AssumeRole"
+      ]
+
+      Resource = "arn:aws:iam::111111111111:role/vendor-s3-access-role"
+    }]
+  })
+}
+Attach this policy to the vendor's IAM role or user.
+
+
+
+5. Assume role using AWS CLI
+From Account B:
+aws sts assume-role \
+  --role-arn arn:aws:iam::111111111111:role/vendor-s3-access-role \
+  --role-session-name vendor-session \
+  --external-id customer-a-unique-123
+AWS STS returns temporary credentials:
+{
+  "Credentials": {
+    "AccessKeyId": "ASIAxxxxxxxx",
+    "SecretAccessKey": "xxxxxxxx",
+    "SessionToken": "xxxxxxxx",
+    "Expiration": "..."
+  }
+}
+Configure the temporary credentials:
+export AWS_ACCESS_KEY_ID="ASIAxxxxxxxx"
+export AWS_SECRET_ACCESS_KEY="xxxxxxxx"
+export AWS_SESSION_TOKEN="xxxxxxxx"
+Now access the S3 bucket:
+aws s3 ls s3://my-private-bucket/
+
+6. What happens if External ID is incorrect?
+Suppose you run:
+aws sts assume-role \
+  --role-arn arn:aws:iam::111111111111:role/vendor-s3-access-role \
+  --role-session-name vendor-session \
+  --external-id wrong-id
+AWS rejects the request with an AccessDenied error because the trust policy condition does not match.
+
+7. External ID vs Role ARN vs Session Name
+Parameter	Purpose
+Role ARN	Identifies the role to assume
+External ID	Validates the third-party/customer relationship
+Role session name	Identifies the assumed-role session in AWS logs
+Temporary credentials	Provide time-limited access after successful assumption
+Remember these three points:
+1. Trust policy is configured in the account that owns the role.
+2. The caller needs sts:AssumeRole permission in its own account.
+3. External ID is passed in the AssumeRole API request and checked by the trust policy.
+Real-world use cases: Third-party monitoring tools, security platforms, backup solutions, MSPs, and SaaS vendors accessing customer AWS accounts without requiring permanent IAM credentials.
