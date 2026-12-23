@@ -1,0 +1,756 @@
+terraform {
+  required_version = ">= 1.5.0"
+
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 6.0"
+    }
+  }
+}
+
+provider "aws" {
+  region = var.aws_region
+}
+
+variable "aws_region" {
+  type    = string
+  default = "us-east-1"
+}
+
+variable "docker_image" {
+  type    = string
+  default = "nginx:stable-alpine"
+}
+
+variable "ecs_desired_count" {
+  type    = number
+  default = 2
+}
+
+data "aws_availability_zones" "available" {
+  state = "available"
+}
+
+data "aws_caller_identity" "current" {}
+
+data "aws_ami" "amazon_linux" {
+  most_recent = true
+  owners      = ["137112412989"]
+
+  filter {
+    name   = "name"
+    values = ["al2023-ami-2023.*-kernel-*-x86_64"]
+  }
+
+  filter {
+    name   = "architecture"
+    values = ["x86_64"]
+  }
+}
+
+locals {
+  az_a = data.aws_availability_zones.available.names[0]
+  az_b = data.aws_availability_zones.available.names[1]
+}
+
+# ==================================================
+# PRODUCER VPC
+# ==================================================
+
+resource "aws_vpc" "producer" {
+  cidr_block           = "10.0.0.0/16"
+  enable_dns_support   = true
+  enable_dns_hostnames = true
+
+  tags = {
+    Name = "producer-vpc"
+  }
+}
+
+# ==================================================
+# PRODUCER PUBLIC SUBNETS
+# ==================================================
+
+resource "aws_subnet" "producer_public_a" {
+  vpc_id                  = aws_vpc.producer.id
+  cidr_block              = "10.0.1.0/24"
+  availability_zone       = local.az_a
+  map_public_ip_on_launch = true
+
+  tags = {
+    Name = "producer-public-a"
+  }
+}
+
+resource "aws_subnet" "producer_public_b" {
+  vpc_id                  = aws_vpc.producer.id
+  cidr_block              = "10.0.2.0/24"
+  availability_zone       = local.az_b
+  map_public_ip_on_launch = true
+
+  tags = {
+    Name = "producer-public-b"
+  }
+}
+
+# ==================================================
+# PRODUCER PRIVATE SUBNETS
+# ==================================================
+
+resource "aws_subnet" "producer_private_a" {
+  vpc_id                  = aws_vpc.producer.id
+  cidr_block              = "10.0.11.0/24"
+  availability_zone       = local.az_a
+  map_public_ip_on_launch = false
+
+  tags = {
+    Name = "producer-private-a"
+  }
+}
+
+resource "aws_subnet" "producer_private_b" {
+  vpc_id                  = aws_vpc.producer.id
+  cidr_block              = "10.0.12.0/24"
+  availability_zone       = local.az_b
+  map_public_ip_on_launch = false
+
+  tags = {
+    Name = "producer-private-b"
+  }
+}
+
+# ==================================================
+# PRODUCER INTERNET GATEWAY
+# ==================================================
+
+resource "aws_internet_gateway" "producer" {
+  vpc_id = aws_vpc.producer.id
+
+  tags = {
+    Name = "producer-igw"
+  }
+}
+
+# ==================================================
+# PRODUCER PUBLIC ROUTE TABLE
+# ==================================================
+
+resource "aws_route_table" "producer_public" {
+  vpc_id = aws_vpc.producer.id
+
+  route {
+    cidr_block = "0.0.0.0/0"
+    gateway_id = aws_internet_gateway.producer.id
+  }
+
+  tags = {
+    Name = "producer-public-rt"
+  }
+}
+
+resource "aws_route_table_association" "producer_public_a" {
+  subnet_id      = aws_subnet.producer_public_a.id
+  route_table_id = aws_route_table.producer_public.id
+}
+
+resource "aws_route_table_association" "producer_public_b" {
+  subnet_id      = aws_subnet.producer_public_b.id
+  route_table_id = aws_route_table.producer_public.id
+}
+
+# ==================================================
+# PRODUCER NAT GATEWAY
+# ==================================================
+
+resource "aws_eip" "producer_nat" {
+  domain = "vpc"
+
+  tags = {
+    Name = "producer-nat-eip"
+  }
+}
+
+resource "aws_nat_gateway" "producer" {
+  allocation_id = aws_eip.producer_nat.id
+  subnet_id     = aws_subnet.producer_public_a.id
+
+  depends_on = [
+    aws_internet_gateway.producer,
+    aws_route_table_association.producer_public_a
+  ]
+
+  tags = {
+    Name = "producer-nat-gateway"
+  }
+}
+
+# ==================================================
+# PRODUCER PRIVATE ROUTE TABLE
+# ==================================================
+
+resource "aws_route_table" "producer_private" {
+  vpc_id = aws_vpc.producer.id
+
+  route {
+    cidr_block     = "0.0.0.0/0"
+    nat_gateway_id = aws_nat_gateway.producer.id
+  }
+
+  tags = {
+    Name = "producer-private-rt"
+  }
+}
+
+resource "aws_route_table_association" "producer_private_a" {
+  subnet_id      = aws_subnet.producer_private_a.id
+  route_table_id = aws_route_table.producer_private.id
+}
+
+resource "aws_route_table_association" "producer_private_b" {
+  subnet_id      = aws_subnet.producer_private_b.id
+  route_table_id = aws_route_table.producer_private.id
+}
+
+# ==================================================
+# ECS CLUSTER
+# ==================================================
+
+resource "aws_ecs_cluster" "producer" {
+  name = "producer-ecs-cluster"
+}
+
+# ==================================================
+# CLOUDWATCH LOG GROUP
+# ==================================================
+
+resource "aws_cloudwatch_log_group" "ecs" {
+  name              = "/ecs/producer-nginx"
+  retention_in_days = 7
+}
+
+# ==================================================
+# ECS TASK EXECUTION ROLE
+# ==================================================
+
+resource "aws_iam_role" "ecs_execution" {
+  name = "producer-ecs-execution-role"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+
+    Statement = [{
+      Effect = "Allow"
+
+      Principal = {
+        Service = "ecs-tasks.amazonaws.com"
+      }
+
+      Action = "sts:AssumeRole"
+    }]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "ecs_execution" {
+  role = aws_iam_role.ecs_execution.name
+
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+}
+
+# ==================================================
+# ECS TASK DEFINITION
+# ==================================================
+
+resource "aws_ecs_task_definition" "producer" {
+  family                   = "producer-nginx-task"
+  network_mode             = "awsvpc"
+  requires_compatibilities = ["FARGATE"]
+
+  cpu    = "256"
+  memory = "512"
+
+  execution_role_arn = aws_iam_role.ecs_execution.arn
+
+  container_definitions = jsonencode([
+    {
+      name      = "nginx"
+      image     = var.docker_image
+      essential = true
+
+      portMappings = [
+        {
+          containerPort = 80
+          hostPort      = 80
+          protocol      = "tcp"
+        }
+      ]
+
+      logConfiguration = {
+        logDriver = "awslogs"
+
+        options = {
+          "awslogs-group"         = aws_cloudwatch_log_group.ecs.name
+          "awslogs-region"        = var.aws_region
+          "awslogs-stream-prefix" = "nginx"
+        }
+      }
+    }
+  ])
+}
+
+# ==================================================
+# ECS TASK SECURITY GROUP
+# ==================================================
+
+resource "aws_security_group" "ecs" {
+  name        = "producer-ecs-sg"
+  description = "Allow application traffic from NLB"
+  vpc_id      = aws_vpc.producer.id
+
+  ingress {
+    description     = "NLB to ECS"
+    from_port       = 80
+    to_port         = 80
+    protocol        = "tcp"
+    security_groups = [aws_security_group.nlb.id]
+  }
+
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  tags = {
+    Name = "producer-ecs-sg"
+  }
+}
+
+# ==================================================
+# INTERNAL NETWORK LOAD BALANCER
+# ==================================================
+
+resource "aws_security_group" "nlb" {
+  name        = "producer-nlb-sg"
+  description = "Allow consumer PrivateLink traffic"
+  vpc_id      = aws_vpc.producer.id
+
+  ingress {
+    description = "Consumer VPC traffic"
+    from_port   = 80
+    to_port     = 80
+    protocol    = "tcp"
+    cidr_blocks = ["10.1.0.0/16"]
+  }
+
+  egress {
+    description     = "NLB to ECS tasks"
+    from_port       = 80
+    to_port         = 80
+    protocol        = "tcp"
+    security_groups = [aws_security_group.ecs.id]
+  }
+
+  tags = {
+    Name = "producer-nlb-sg"
+  }
+}
+
+resource "aws_lb" "producer" {
+  name               = "producer-internal-nlb"
+  internal           = true
+  load_balancer_type = "network"
+
+  subnets = [
+    aws_subnet.producer_private_a.id,
+    aws_subnet.producer_private_b.id
+  ]
+
+  security_groups = [
+    aws_security_group.nlb.id
+  ]
+
+  enable_cross_zone_load_balancing = true
+
+  tags = {
+    Name = "producer-internal-nlb"
+  }
+}
+
+# ==================================================
+# NLB TARGET GROUP
+# ==================================================
+
+resource "aws_lb_target_group" "producer" {
+  name        = "producer-ecs-tg"
+  port        = 80
+  protocol    = "TCP"
+  vpc_id      = aws_vpc.producer.id
+  target_type = "ip"
+
+  health_check {
+    enabled             = true
+    protocol            = "HTTP"
+    path                = "/"
+    port                = "traffic-port"
+    matcher             = "200-399"
+    healthy_threshold   = 2
+    unhealthy_threshold = 3
+    interval            = 30
+  }
+
+  tags = {
+    Name = "producer-ecs-tg"
+  }
+}
+
+# ==================================================
+# NLB LISTENER
+# ==================================================
+
+resource "aws_lb_listener" "producer" {
+  load_balancer_arn = aws_lb.producer.arn
+  port              = 80
+  protocol          = "TCP"
+
+  default_action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.producer.arn
+  }
+}
+
+# ==================================================
+# ECS FARGATE SERVICE
+# ==================================================
+
+resource "aws_ecs_service" "producer" {
+  name            = "producer-nginx-service"
+  cluster         = aws_ecs_cluster.producer.id
+  task_definition = aws_ecs_task_definition.producer.arn
+
+  desired_count = var.ecs_desired_count
+  launch_type   = "FARGATE"
+
+  platform_version = "LATEST"
+
+  network_configuration {
+    subnets = [
+      aws_subnet.producer_private_a.id,
+      aws_subnet.producer_private_b.id
+    ]
+
+    security_groups = [
+      aws_security_group.ecs.id
+    ]
+
+    assign_public_ip = false
+  }
+
+  load_balancer {
+    target_group_arn = aws_lb_target_group.producer.arn
+    container_name   = "nginx"
+    container_port   = 80
+  }
+
+  depends_on = [
+    aws_lb_listener.producer,
+    aws_iam_role_policy_attachment.ecs_execution,
+    aws_route_table_association.producer_private_a,
+    aws_route_table_association.producer_private_b
+  ]
+
+  tags = {
+    Name = "producer-fargate-service"
+  }
+}
+
+# ==================================================
+# PRIVATELINK ENDPOINT SERVICE
+# ==================================================
+
+resource "aws_vpc_endpoint_service" "producer" {
+  acceptance_required        = false
+  network_load_balancer_arns = [aws_lb.producer.arn]
+
+  allowed_principals = [
+    "arn:aws:iam::${data.aws_caller_identity.current.account_id}:root"
+  ]
+
+  tags = {
+    Name = "producer-endpoint-service"
+  }
+}
+
+# ==================================================
+# CONSUMER VPC
+# ==================================================
+
+resource "aws_vpc" "consumer" {
+  cidr_block           = "10.1.0.0/16"
+  enable_dns_support   = true
+  enable_dns_hostnames = true
+
+  tags = {
+    Name = "consumer-vpc"
+  }
+}
+
+# ==================================================
+# CONSUMER PRIVATE SUBNETS
+# ==================================================
+
+resource "aws_subnet" "consumer_private_a" {
+  vpc_id                  = aws_vpc.consumer.id
+  cidr_block              = "10.1.1.0/24"
+  availability_zone       = local.az_a
+  map_public_ip_on_launch = false
+
+  tags = {
+    Name = "consumer-private-a"
+  }
+}
+
+resource "aws_subnet" "consumer_private_b" {
+  vpc_id                  = aws_vpc.consumer.id
+  cidr_block              = "10.1.2.0/24"
+  availability_zone       = local.az_b
+  map_public_ip_on_launch = false
+
+  tags = {
+    Name = "consumer-private-b"
+  }
+}
+
+# ==================================================
+# CONSUMER EC2 SECURITY GROUP
+# ==================================================
+
+resource "aws_security_group" "consumer_ec2" {
+  name        = "consumer-ec2-sg"
+  description = "Consumer EC2 outbound access"
+  vpc_id      = aws_vpc.consumer.id
+
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  tags = {
+    Name = "consumer-ec2-sg"
+  }
+}
+
+# ==================================================
+# CONSUMER ENDPOINT SECURITY GROUP
+# ==================================================
+
+resource "aws_security_group" "consumer_endpoint" {
+  name        = "consumer-endpoint-sg"
+  description = "Allow EC2 to access PrivateLink and SSM"
+  vpc_id      = aws_vpc.consumer.id
+
+  ingress {
+    description     = "PrivateLink application traffic"
+    from_port       = 80
+    to_port         = 80
+    protocol        = "tcp"
+    security_groups = [aws_security_group.consumer_ec2.id]
+  }
+
+  ingress {
+    description     = "SSM HTTPS traffic"
+    from_port       = 443
+    to_port         = 443
+    protocol        = "tcp"
+    security_groups = [aws_security_group.consumer_ec2.id]
+  }
+
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  tags = {
+    Name = "consumer-endpoint-sg"
+  }
+}
+
+# ==================================================
+# CONSUMER SSM VPC ENDPOINTS
+# ==================================================
+
+resource "aws_vpc_endpoint" "ssm" {
+  vpc_id              = aws_vpc.consumer.id
+  service_name        = "com.amazonaws.${var.aws_region}.ssm"
+  vpc_endpoint_type   = "Interface"
+  subnet_ids          = [aws_subnet.consumer_private_a.id, aws_subnet.consumer_private_b.id]
+  security_group_ids  = [aws_security_group.consumer_endpoint.id]
+  private_dns_enabled = true
+
+  tags = {
+    Name = "consumer-ssm-endpoint"
+  }
+}
+
+resource "aws_vpc_endpoint" "ssmmessages" {
+  vpc_id              = aws_vpc.consumer.id
+  service_name        = "com.amazonaws.${var.aws_region}.ssmmessages"
+  vpc_endpoint_type   = "Interface"
+  subnet_ids          = [aws_subnet.consumer_private_a.id, aws_subnet.consumer_private_b.id]
+  security_group_ids  = [aws_security_group.consumer_endpoint.id]
+  private_dns_enabled = true
+
+  tags = {
+    Name = "consumer-ssmmessages-endpoint"
+  }
+}
+
+resource "aws_vpc_endpoint" "ec2messages" {
+  vpc_id              = aws_vpc.consumer.id
+  service_name        = "com.amazonaws.${var.aws_region}.ec2messages"
+  vpc_endpoint_type   = "Interface"
+  subnet_ids          = [aws_subnet.consumer_private_a.id, aws_subnet.consumer_private_b.id]
+  security_group_ids  = [aws_security_group.consumer_endpoint.id]
+  private_dns_enabled = true
+
+  tags = {
+    Name = "consumer-ec2messages-endpoint"
+  }
+}
+
+# ==================================================
+# CONSUMER PRIVATELINK INTERFACE ENDPOINT
+# ==================================================
+
+resource "aws_vpc_endpoint" "consumer" {
+  vpc_id            = aws_vpc.consumer.id
+  service_name      = aws_vpc_endpoint_service.producer.service_name
+  vpc_endpoint_type = "Interface"
+
+  subnet_ids = [
+    aws_subnet.consumer_private_a.id,
+    aws_subnet.consumer_private_b.id
+  ]
+
+  security_group_ids = [
+    aws_security_group.consumer_endpoint.id
+  ]
+
+  private_dns_enabled = false
+
+  tags = {
+    Name = "consumer-producer-privatelink"
+  }
+}
+
+# ==================================================
+# CONSUMER EC2 IAM ROLE
+# ==================================================
+
+resource "aws_iam_role" "consumer_ec2" {
+  name = "consumer-ec2-ssm-role"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+
+    Statement = [{
+      Effect = "Allow"
+
+      Principal = {
+        Service = "ec2.amazonaws.com"
+      }
+
+      Action = "sts:AssumeRole"
+    }]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "consumer_ssm" {
+  role = aws_iam_role.consumer_ec2.name
+
+  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+}
+
+resource "aws_iam_instance_profile" "consumer_ec2" {
+  name = "consumer-ec2-ssm-profile"
+  role = aws_iam_role.consumer_ec2.name
+}
+
+# ==================================================
+# CONSUMER EC2 INSTANCE
+# ==================================================
+
+resource "aws_instance" "consumer" {
+  ami           = data.aws_ami.amazon_linux.id
+  instance_type = "t3.micro"
+
+  subnet_id = aws_subnet.consumer_private_a.id
+
+  associate_public_ip_address = false
+
+  vpc_security_group_ids = [
+    aws_security_group.consumer_ec2.id
+  ]
+
+  iam_instance_profile = aws_iam_instance_profile.consumer_ec2.name
+
+  depends_on = [
+    aws_vpc_endpoint.consumer,
+    aws_vpc_endpoint.ssm,
+    aws_vpc_endpoint.ssmmessages,
+    aws_vpc_endpoint.ec2messages,
+    aws_iam_role_policy_attachment.consumer_ssm
+  ]
+
+  tags = {
+    Name = "consumer-private-ec2"
+  }
+}
+
+# ==================================================
+# OUTPUTS
+# ==================================================
+
+output "producer_vpc_id" {
+  value = aws_vpc.producer.id
+}
+
+output "consumer_vpc_id" {
+  value = aws_vpc.consumer.id
+}
+
+output "producer_nat_public_ip" {
+  value = aws_eip.producer_nat.public_ip
+}
+
+output "producer_nlb_dns" {
+  value = aws_lb.producer.dns_name
+}
+
+output "endpoint_service_name" {
+  value = aws_vpc_endpoint_service.producer.service_name
+}
+
+output "consumer_endpoint_dns_names" {
+  value = [
+    for entry in aws_vpc_endpoint.consumer.dns_entry :
+    entry.dns_name
+  ]
+}
+
+output "consumer_ec2_instance_id" {
+  value = aws_instance.consumer.id
+}
+
+output "consumer_ec2_private_ip" {
+  value = aws_instance.consumer.private_ip
+}
+
+output "ssm_connect_command" {
+  value = "aws ssm start-session --target ${aws_instance.consumer.id} --region ${var.aws_region}"
+}
